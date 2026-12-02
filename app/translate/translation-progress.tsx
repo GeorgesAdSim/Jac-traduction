@@ -1,7 +1,11 @@
 'use client';
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Loader as Loader2 } from 'lucide-react';
+import { loadDocx, buildTranslatedDocx } from '@/lib/docx-text';
+
+const BATCH_SIZE = 20;
+const CONCURRENCY = 4;
 
 interface TranslationProgressProps {
   sourceLang: string;
@@ -25,6 +29,7 @@ export function TranslationProgress({
   onError,
 }: TranslationProgressProps) {
   const startedRef = useRef(false);
+  const [etaSeconds, setEtaSeconds] = useState<number | null>(null);
 
   useEffect(() => {
     if (startedRef.current || !file) return;
@@ -32,46 +37,76 @@ export function TranslationProgress({
 
     const doTranslate = async () => {
       try {
-        onProgress(10);
+        onProgress(2);
 
-        const formData = new FormData();
-        formData.append('file', file);
-        formData.append('sourceLang', sourceLang);
-        formData.append('targetLang', targetLang);
-        formData.append('useGlossary', String(useGlossary));
-
-        onProgress(30);
-
-        const res = await fetch('/api/translate', {
-          method: 'POST',
-          body: formData,
-        });
-
-        onProgress(70);
-
-        if (!res.ok) {
-          const text = await res.text();
-          let errorMsg = 'Erreur de traduction';
-          try {
-            const errorData = JSON.parse(text);
-            errorMsg = errorData.error || errorMsg;
-          } catch {
-            errorMsg = `Le serveur a renvoyé une réponse invalide (${res.status}). Le fichier est peut-être trop volumineux.`;
-          }
-          throw new Error(errorMsg);
+        // 1. Lecture du .docx dans le navigateur
+        const doc = await loadDocx(await file.arrayBuffer());
+        const texts = doc.uniqueTexts;
+        if (texts.length === 0) {
+          throw new Error('Aucun texte à traduire dans ce document.');
         }
 
-        onProgress(90);
+        const batches: string[][] = [];
+        for (let i = 0; i < texts.length; i += BATCH_SIZE) {
+          batches.push(texts.slice(i, i + BATCH_SIZE));
+        }
 
-        const blob = await res.blob();
-        const disposition = res.headers.get('Content-Disposition') || '';
-        const filenameMatch = disposition.match(/filename="(.+?)"/);
-        const outputFilename = filenameMatch
-          ? filenameMatch[1]
-          : file.name.replace('.docx', `_${targetLang}.docx`);
+        // 2. Traduction lot par lot (requêtes courtes, en parallèle)
+        const translationMap = new Map<string, string>();
+        let done = 0;
+        let next = 0;
+        const startedAt = Date.now();
+        onProgress(5);
+
+        const worker = async () => {
+          while (next < batches.length) {
+            const batch = batches[next++];
+            const translations = await translateBatchWithRetry(batch);
+            batch.forEach((t, j) => translationMap.set(t, translations[j]));
+            done++;
+            onProgress(5 + Math.round((done / batches.length) * 90));
+            const perBatch = (Date.now() - startedAt) / done;
+            setEtaSeconds(Math.ceil(((batches.length - done) * perBatch) / CONCURRENCY / 1000));
+          }
+        };
+
+        const translateBatchWithRetry = async (batch: string[]): Promise<string[]> => {
+          let lastError: unknown;
+          for (let attempt = 0; attempt < 3; attempt++) {
+            try {
+              const res = await fetch('/api/translate/batch', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ texts: batch, sourceLang, targetLang, useGlossary }),
+              });
+              const text = await res.text();
+              let data: { translations?: string[]; error?: string } = {};
+              try {
+                data = JSON.parse(text);
+              } catch {
+                throw new Error(`Le serveur a renvoyé une réponse invalide (${res.status}).`);
+              }
+              if (!res.ok || !data.translations) {
+                throw new Error(data.error || `Erreur de traduction (${res.status})`);
+              }
+              return data.translations;
+            } catch (err) {
+              lastError = err;
+              await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
+            }
+          }
+          throw lastError instanceof Error ? lastError : new Error('Erreur de traduction');
+        };
+
+        await Promise.all(
+          Array.from({ length: Math.min(CONCURRENCY, batches.length) }, () => worker())
+        );
+
+        // 3. Reconstruction du .docx traduit
+        const blob = await buildTranslatedDocx(doc, translationMap);
+        const outputFilename = file.name.replace(/\.docx$/i, `_${targetLang}.docx`);
 
         onProgress(100);
-
         setTimeout(() => onComplete(blob, outputFilename), 500);
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Erreur de traduction';
@@ -82,7 +117,6 @@ export function TranslationProgress({
     doTranslate();
   }, [file, sourceLang, targetLang, useGlossary, onProgress, onComplete, onError]);
 
-  const remainingSeconds = Math.max(0, Math.ceil(((100 - progress) / 100) * 30));
 
   return (
     <div className="mx-auto max-w-2xl space-y-6">
@@ -107,7 +141,9 @@ export function TranslationProgress({
             />
           </div>
           <p className="text-xs text-jac-text-secondary">
-            Temps restant estimé : ~{remainingSeconds}s
+            {etaSeconds === null
+              ? 'Préparation du document...'
+              : `Temps restant estimé : ~${etaSeconds}s`}
           </p>
         </div>
       </div>
