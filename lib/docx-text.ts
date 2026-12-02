@@ -248,6 +248,56 @@ function hasLetters(t: string): boolean {
   return /\p{L}/u.test(t);
 }
 
+// Certains fichiers (conversion PDF → Word) coupent un mot en plusieurs runs :
+// « A » + « TTENTION ». On recolle ces fragments dans le premier run pour que
+// le mot soit traduit en entier.
+function runTextNodes(pChildren: unknown[]): XmlNode[] {
+  const out: XmlNode[] = [];
+  for (const raw of pChildren) {
+    const n = raw as XmlNode;
+    if (!n || typeof n !== 'object') continue;
+    if (Array.isArray(n['w:r'])) {
+      for (const rc of n['w:r'] as unknown[]) {
+        const rn = rc as XmlNode;
+        if (rn && Array.isArray(rn['w:t'])) {
+          for (const t of rn['w:t'] as unknown[]) {
+            const tn = t as XmlNode;
+            if (tn && '#text' in tn) out.push(tn);
+          }
+        }
+      }
+    } else {
+      for (const key of ['w:hyperlink', 'w:smartTag', 'w:ins']) {
+        if (Array.isArray(n[key])) out.push(...runTextNodes(n[key] as unknown[]));
+      }
+    }
+  }
+  return out;
+}
+
+function mergeSplitWords(nodes: unknown[]): void {
+  const walk = (list: unknown[]) => {
+    if (!Array.isArray(list)) return;
+    for (const raw of list) {
+      const node = raw as XmlNode;
+      if (!node || typeof node !== 'object') continue;
+      if (Array.isArray(node['w:p'])) {
+        const tns = runTextNodes(node['w:p'] as unknown[]);
+        for (let i = tns.length - 1; i > 0; i--) {
+          const a = String(tns[i - 1]['#text']);
+          const b = String(tns[i]['#text']);
+          if (/\p{L}$/u.test(a) && /^\p{L}/u.test(b)) {
+            tns[i - 1]['#text'] = a + b;
+            tns[i]['#text'] = '';
+          }
+        }
+      }
+      for (const c of children(node)) walk(c);
+    }
+  };
+  walk(nodes);
+}
+
 // ---------------------------------------------------------------------------
 // API
 // ---------------------------------------------------------------------------
@@ -354,6 +404,7 @@ export async function prepareDocx(
     }
   }
 
+  mergeSplitWords(targets);
   const toc = new Map<string, TocPart[]>();
   const wanted = new Set<string>();
   for (const raw of extractTextsFromXml(targets)) {
