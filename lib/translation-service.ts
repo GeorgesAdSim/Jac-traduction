@@ -46,10 +46,12 @@ Règles OBLIGATOIRES :
 3. Préserve exactement les références : fig.2, n°12, §3.1, etc.
 4. Préserve les unités de mesure : mm, kg, °C, tr/min, bar, etc.
 5. Retourne UNIQUEMENT le texte traduit, sans explications ni commentaires.
-6. Préserve le formatage : retours à la ligne, puces, numérotation.`;
+6. Préserve le formatage : retours à la ligne, puces, numérotation.
+7. Pour les consignes et instructions, utilise de façon cohérente la forme habituelle des notices techniques dans la langue cible (par ex. l'infinitif en polonais : « Sprawdzić », « Zamknąć »), jamais un mélange de formes.
+8. Traduis toujours un même terme technique par le même mot (ex. « lame » → un seul équivalent dans tout le document).`;
 
   if (documentType) {
-    prompt += `\n7. Type de document : ${documentType}. Adapte le registre en conséquence.`;
+    prompt += `\n9. Type de document : ${documentType}. Adapte le registre en conséquence.`;
   }
 
   if (glossaryTerms && glossaryTerms.length > 0) {

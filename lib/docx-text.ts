@@ -3,6 +3,14 @@ import { XMLParser, XMLBuilder } from 'fast-xml-parser';
 
 // Lecture / réécriture des textes (w:t) d'un .docx.
 // Isomorphe : utilisable dans le navigateur comme côté serveur.
+//
+// Deux modes :
+// - "inplace"  : document monolingue → tous les textes sont traduits sur place.
+// - "section"  : manuel multilingue (une section par langue) → la section de la
+//                langue source est dupliquée, traduite, et ajoutée à la fin du
+//                document comme nouvelle section. Les autres langues sont intactes.
+
+type XmlNode = Record<string, unknown>;
 
 const parserOptions = {
   ignoreAttributes: false,
@@ -21,78 +29,205 @@ const builderOptions = {
   format: false,
 };
 
+// Nom de chaque langue tel qu'il apparaît dans les manuels JAC (repère de page).
+export const LANGUAGE_LABELS: Record<string, string[]> = {
+  EN: ['English'],
+  FR: ['Français', 'Francais'],
+  DE: ['Deutsch'],
+  NL: ['Nederlands'],
+  ES: ['Español', 'Espanol'],
+  IT: ['Italiano'],
+  RU: ['Русский'],
+  PL: ['Polski'],
+  AR: ['العربية', 'عربي'],
+};
+
 function isChildKey(key: string): boolean {
   return !(key.startsWith('@_') || key === '#text' || key === ':@');
 }
 
-export function extractTextsFromXml(nodes: unknown[]): string[] {
-  const results: string[] = [];
+function children(node: XmlNode): unknown[][] {
+  const out: unknown[][] = [];
+  for (const key of Object.keys(node)) {
+    if (!isChildKey(key)) continue;
+    const c = node[key];
+    if (Array.isArray(c)) out.push(c);
+  }
+  return out;
+}
 
-  function walk(nodeList: unknown[]) {
-    if (!Array.isArray(nodeList)) return;
-    for (const raw of nodeList) {
-      const node = raw as Record<string, unknown>;
-      if (!node || typeof node !== 'object') continue;
-
-      if ('w:t' in node) {
-        const wtContent = node['w:t'] as unknown[];
-        if (Array.isArray(wtContent)) {
-          for (const textNode of wtContent) {
-            const tn = textNode as Record<string, unknown>;
-            if (tn && '#text' in tn) {
-              const text = String(tn['#text']);
-              if (text.trim()) results.push(text);
-            }
-          }
-        }
-      }
-
-      for (const key of Object.keys(node)) {
-        if (!isChildKey(key)) continue;
-        const children = node[key];
-        if (Array.isArray(children)) walk(children);
+function forEachTextNode(nodes: unknown[], fn: (tn: XmlNode) => void): void {
+  if (!Array.isArray(nodes)) return;
+  for (const raw of nodes) {
+    const node = raw as XmlNode;
+    if (!node || typeof node !== 'object') continue;
+    if ('w:t' in node && Array.isArray(node['w:t'])) {
+      for (const t of node['w:t'] as unknown[]) {
+        const tn = t as XmlNode;
+        if (tn && '#text' in tn) fn(tn);
       }
     }
+    for (const c of children(node)) forEachTextNode(c, fn);
   }
+}
 
-  walk(nodes);
+export function extractTextsFromXml(nodes: unknown[]): string[] {
+  const results: string[] = [];
+  forEachTextNode(nodes, (tn) => {
+    const text = String(tn['#text']);
+    if (text.trim()) results.push(text);
+  });
   return results;
 }
 
 export function replaceTextsInXml(nodes: unknown[], translations: Map<string, string>): void {
-  if (!Array.isArray(nodes)) return;
-  for (const raw of nodes) {
-    const n = raw as Record<string, unknown>;
-    if (!n || typeof n !== 'object') continue;
+  forEachTextNode(nodes, (tn) => {
+    const translated = translations.get(String(tn['#text']));
+    if (translated) tn['#text'] = translated;
+  });
+}
 
-    if ('w:t' in n) {
-      const wtContent = n['w:t'] as unknown[];
-      if (Array.isArray(wtContent)) {
-        for (const textNode of wtContent) {
-          const tn = textNode as Record<string, unknown>;
-          if (tn && '#text' in tn) {
-            const translated = translations.get(String(tn['#text']));
-            if (translated) tn['#text'] = translated;
-          }
-        }
+function nodeText(node: unknown): string {
+  const parts: string[] = [];
+  forEachTextNode([node], (tn) => parts.push(String(tn['#text'])));
+  return parts.join('').replace(/\s+/g, ' ').trim();
+}
+
+function findBody(parsed: unknown[]): unknown[] {
+  for (const raw of parsed) {
+    const n = raw as XmlNode;
+    if (n && Array.isArray(n['w:document'])) {
+      for (const c of n['w:document'] as unknown[]) {
+        const cn = c as XmlNode;
+        if (cn && Array.isArray(cn['w:body'])) return cn['w:body'] as unknown[];
       }
     }
+  }
+  throw new Error('Corps du document (w:body) introuvable');
+}
 
-    for (const key of Object.keys(n)) {
-      if (!isChildKey(key)) continue;
-      const children = n[key];
-      if (Array.isArray(children)) replaceTextsInXml(children, translations);
+// ---------------------------------------------------------------------------
+// Détection des sections de langue
+// ---------------------------------------------------------------------------
+
+export interface LanguageSection {
+  lang: string;
+  start: number; // index inclus dans w:body
+  end: number; // index inclus dans w:body
+}
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function labelLang(text: string): string | null {
+  if (!text) return null;
+  for (const [lang, labels] of Object.entries(LANGUAGE_LABELS)) {
+    for (const label of labels) {
+      const re = new RegExp(`^(?:${escapeRegExp(label)}\\s*)+$`, 'i');
+      if (re.test(text)) return lang;
     }
   }
+  return null;
 }
 
-export interface LoadedDocx {
+// Une section commence par le titre du produit, suivi du sommaire dont la
+// première entrée est « 1 XXXXX ........ 5 ». Chaque page de la section porte
+// le nom de la langue (English, Français, ...).
+export function detectLanguageSections(body: unknown[]): LanguageSection[] {
+  const texts = body.map(nodeText);
+  const tocStarts: number[] = [];
+  texts.forEach((t, i) => {
+    if (/^1\s+\S.*\.{5,}/.test(t)) tocStarts.push(i);
+  });
+
+  const sections: LanguageSection[] = [];
+  for (let k = 0; k < tocStarts.length; k++) {
+    const start = Math.max(0, tocStarts[k] - 1);
+    let end = k + 1 < tocStarts.length ? tocStarts[k + 1] - 2 : body.length - 1;
+    // Ne pas embarquer le sectPr final du document
+    while (end > start && 'w:sectPr' in (body[end] as XmlNode)) end--;
+
+    const counts: Record<string, number> = {};
+    for (let i = start; i <= end; i++) {
+      const lang = labelLang(texts[i]);
+      if (lang) counts[lang] = (counts[lang] || 0) + 1;
+    }
+    const best = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
+    if (best) sections.push({ lang: best[0], start, end });
+  }
+
+  // Un manuel multilingue a au moins 2 sections de langues différentes
+  const distinct = new Set(sections.map((s) => s.lang));
+  return distinct.size >= 2 ? sections : [];
+}
+
+// Nettoie une copie de nœuds pour éviter les identifiants en double
+// (Word signale sinon un fichier « illisible »).
+function sanitizeClone(nodes: unknown[], nextDocPrId: { value: number }): void {
+  const walk = (list: unknown[]) => {
+    if (!Array.isArray(list)) return;
+    for (let i = list.length - 1; i >= 0; i--) {
+      const node = list[i] as XmlNode;
+      if (!node || typeof node !== 'object') continue;
+      if ('w:bookmarkStart' in node || 'w:bookmarkEnd' in node) {
+        list.splice(i, 1);
+        continue;
+      }
+      const attrs = node[':@'] as XmlNode | undefined;
+      if (attrs) {
+        delete attrs['@_w14:paraId'];
+        delete attrs['@_w14:textId'];
+        if ('wp:docPr' in node) attrs['@_id'] = String(nextDocPrId.value++);
+      }
+      for (const c of children(node)) walk(c);
+    }
+  };
+  walk(nodes);
+}
+
+function maxDocPrId(nodes: unknown[]): number {
+  let max = 0;
+  const walk = (list: unknown[]) => {
+    if (!Array.isArray(list)) return;
+    for (const raw of list) {
+      const node = raw as XmlNode;
+      if (!node || typeof node !== 'object') continue;
+      const attrs = node[':@'] as XmlNode | undefined;
+      if ('wp:docPr' in node && attrs) max = Math.max(max, Number(attrs['@_id']) || 0);
+      for (const c of children(node)) walk(c);
+    }
+  };
+  walk(nodes);
+  return max;
+}
+
+const PAGE_BREAK: XmlNode = {
+  'w:p': [{ 'w:r': [{ 'w:br': [], ':@': { '@_w:type': 'page' } }] }],
+};
+
+// ---------------------------------------------------------------------------
+// API
+// ---------------------------------------------------------------------------
+
+export interface PreparedDocx {
   zip: JSZip;
   parsed: unknown[];
+  /** Nœuds dont les textes doivent être traduits */
+  targets: unknown[];
+  /** Textes uniques à traduire (sans espaces de début/fin) */
   uniqueTexts: string[];
+  /** Traductions forcées (ex. repère de langue « Français » → « Polski ») */
+  fixed: Map<string, string>;
+  mode: 'inplace' | 'section';
+  sections: LanguageSection[];
 }
 
-export async function loadDocx(data: ArrayBuffer): Promise<LoadedDocx> {
+export async function prepareDocx(
+  data: ArrayBuffer,
+  sourceLang: string,
+  targetLang: string
+): Promise<PreparedDocx> {
   const zip = await JSZip.loadAsync(data);
   const docFile = zip.file('word/document.xml');
   if (!docFile) {
@@ -100,15 +235,76 @@ export async function loadDocx(data: ArrayBuffer): Promise<LoadedDocx> {
   }
   const xmlContent = await docFile.async('string');
   const parsed = new XMLParser(parserOptions).parse(xmlContent) as unknown[];
-  const uniqueTexts = Array.from(new Set(extractTextsFromXml(parsed)));
-  return { zip, parsed, uniqueTexts };
+  const body = findBody(parsed);
+  const sections = detectLanguageSections(body);
+  const fixed = new Map<string, string>();
+
+  let targets: unknown[];
+  let mode: PreparedDocx['mode'];
+
+  if (sections.length === 0) {
+    mode = 'inplace';
+    targets = body;
+  } else {
+    mode = 'section';
+    const found = sections.map((s) => s.lang).join(', ');
+    const source = sections.find((s) => s.lang === sourceLang);
+    if (!source) {
+      throw new Error(
+        `Document multilingue : aucune section ${sourceLang} trouvée (sections détectées : ${found}).`
+      );
+    }
+    if (sections.some((s) => s.lang === targetLang)) {
+      throw new Error(
+        `Le document contient déjà une section ${targetLang} (sections détectées : ${found}).`
+      );
+    }
+
+    const clone = JSON.parse(
+      JSON.stringify(body.slice(source.start, source.end + 1))
+    ) as unknown[];
+    sanitizeClone(clone, { value: maxDocPrId(body) + 1 });
+
+    const last = sections[sections.length - 1];
+    body.splice(last.end + 1, 0, JSON.parse(JSON.stringify(PAGE_BREAK)), ...clone);
+    targets = clone;
+
+    const targetLabel = LANGUAGE_LABELS[targetLang]?.[0];
+    if (targetLabel) {
+      for (const label of LANGUAGE_LABELS[sourceLang] || []) fixed.set(label, targetLabel);
+    }
+  }
+
+  const uniqueTexts = Array.from(
+    new Set(
+      extractTextsFromXml(targets)
+        .map((t) => t.trim())
+        .filter((t) => /\p{L}/u.test(t) && !fixed.has(t))
+    )
+  );
+
+  return { zip, parsed, targets, uniqueTexts, fixed, mode, sections };
 }
 
+/**
+ * Applique les traductions (clé = texte sans espaces de début/fin) en
+ * conservant les espaces d'origine autour de chaque segment.
+ */
 export async function buildTranslatedDocx(
-  doc: LoadedDocx,
+  doc: PreparedDocx,
   translations: Map<string, string>
 ): Promise<Blob> {
-  replaceTextsInXml(doc.parsed, translations);
+  const all = new Map<string, string>([...Array.from(translations), ...Array.from(doc.fixed)]);
+  forEachTextNode(doc.targets, (tn) => {
+    const original = String(tn['#text']);
+    const core = original.trim();
+    const translated = all.get(core);
+    if (!core || !translated) return;
+    const lead = original.match(/^\s*/)?.[0] ?? '';
+    const trail = original.match(/\s*$/)?.[0] ?? '';
+    tn['#text'] = lead + translated.trim() + trail;
+  });
+
   const newXml = new XMLBuilder(builderOptions).build(doc.parsed);
   doc.zip.file('word/document.xml', newXml);
   return doc.zip.generateAsync({

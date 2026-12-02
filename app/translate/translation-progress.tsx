@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { Loader as Loader2 } from 'lucide-react';
-import { loadDocx, buildTranslatedDocx } from '@/lib/docx-text';
+import { prepareDocx, buildTranslatedDocx } from '@/lib/docx-text';
 
 const BATCH_SIZE = 20;
 const CONCURRENCY = 4;
@@ -40,7 +40,7 @@ export function TranslationProgress({
         onProgress(2);
 
         // 1. Lecture du .docx dans le navigateur
-        const doc = await loadDocx(await file.arrayBuffer());
+        const doc = await prepareDocx(await file.arrayBuffer(), sourceLang, targetLang);
         const texts = doc.uniqueTexts;
         if (texts.length === 0) {
           throw new Error('Aucun texte à traduire dans ce document.');
