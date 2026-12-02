@@ -104,7 +104,7 @@ export async function translateText({
 
   const response = await callWithRetry(() =>
     getAnthropicClient().messages.create({
-      model: 'claude-sonnet-4-20250514',
+      model: process.env.ANTHROPIC_MODEL || 'claude-sonnet-5-5',
       max_tokens: 4096,
       system: systemPrompt,
       messages: [{ role: 'user', content: userMessage }],
@@ -152,7 +152,7 @@ ${numberedTexts}`;
 
   const response = await callWithRetry(() =>
     getAnthropicClient().messages.create({
-      model: 'claude-sonnet-4-20250514',
+      model: process.env.ANTHROPIC_MODEL || 'claude-sonnet-5-5',
       max_tokens: 8192,
       system: systemPrompt,
       messages: [{ role: 'user', content: userMessage }],
