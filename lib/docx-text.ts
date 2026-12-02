@@ -206,6 +206,48 @@ const PAGE_BREAK: XmlNode = {
   'w:p': [{ 'w:r': [{ 'w:br': [], ':@': { '@_w:type': 'page' } }] }],
 };
 
+
+// Intitulé « Traduction de la notice originale » par langue cible (couverture).
+const TRANSLATION_HEADING: Record<string, string> = {
+  EN: 'Translation of original user instructions',
+  FR: 'Traduction de la notice d’utilisation originale',
+  DE: 'Übersetzung der Originalanleitung',
+  NL: 'Vertaling van de originele gebruikershandleiding',
+  ES: 'Traducción del manual de uso original',
+  IT: 'Traduzione delle istruzioni originali',
+  RU: 'Перевод оригинального руководства по эксплуатации',
+  PL: 'Tłumaczenie oryginalnej instrukcji obsługi',
+};
+
+// Lignes de sommaire : « 5.1 Titre ........ 9 5.2 Autre titre ..... 9 ».
+// Seuls les titres sont traduits ; numéros, pointillés et pages sont conservés.
+const LEADER_RE = /(\s*\.{4,}\s*\d*\s*)/;
+
+interface TocPart {
+  prefix: string;
+  title: string;
+  suffix: string;
+}
+
+function parseToc(text: string): TocPart[] | null {
+  if (!/\.{4,}/.test(text)) return null;
+  const pieces = text.split(LEADER_RE);
+  const parts: TocPart[] = [];
+  for (let i = 0; i < pieces.length; i += 2) {
+    const entry = pieces[i] ?? '';
+    const leader = pieces[i + 1] ?? '';
+    const m = entry.match(/^(\s*\d+(?:\.\d+)*\.?\s*)?([\s\S]*?)(\s*)$/);
+    const prefix = m?.[1] ?? '';
+    const title = m?.[2] ?? '';
+    parts.push({ prefix, title, suffix: (m?.[3] ?? '') + leader });
+  }
+  return parts;
+}
+
+function hasLetters(t: string): boolean {
+  return /\p{L}/u.test(t);
+}
+
 // ---------------------------------------------------------------------------
 // API
 // ---------------------------------------------------------------------------
@@ -219,6 +261,8 @@ export interface PreparedDocx {
   uniqueTexts: string[];
   /** Traductions forcées (ex. repère de langue « Français » → « Polski ») */
   fixed: Map<string, string>;
+  /** Lignes de sommaire découpées (clé = texte d'origine sans espaces de bord) */
+  toc: Map<string, TocPart[]>;
   mode: 'inplace' | 'section';
   sections: LanguageSection[];
 }
@@ -267,7 +311,42 @@ export async function prepareDocx(
 
     const last = sections[sections.length - 1];
     body.splice(last.end + 1, 0, JSON.parse(JSON.stringify(PAGE_BREAK)), ...clone);
-    targets = clone;
+    targets = [...clone];
+
+    // Couverture : ajoute la langue cible dans la liste « EN – FR – … » et
+    // une entrée dans le sommaire général (copie de l'entrée de la langue source).
+    const preambleEnd = sections[0].start;
+    forEachTextNode(body.slice(0, preambleEnd), (tn) => {
+      const t = String(tn['#text']);
+      if (/^\s*([A-Z]{2}\s*[–-]\s*)+[A-Z]{2}\s*$/.test(t) && !t.includes(targetLang)) {
+        tn['#text'] = t.replace(/\s*$/, '') + ` – ${targetLang} `;
+      }
+    });
+    const coverTexts = body.slice(0, preambleEnd).map(nodeText);
+    const entryIdx = coverTexts.findIndex((t) => t.startsWith(`${sourceLang}-`));
+    const lastTocIdx = coverTexts.reduce((acc, t, i) => (/\.{5,}/.test(t) ? i : acc), -1);
+    if (entryIdx >= 0 && lastTocIdx >= entryIdx) {
+      const hasTitleLine = !/\.{5,}/.test(coverTexts[entryIdx]) && /\.{5,}/.test(coverTexts[entryIdx + 1] || '');
+      const entry = JSON.parse(
+        JSON.stringify(body.slice(entryIdx, entryIdx + (hasTitleLine ? 2 : 1)))
+      ) as unknown[];
+      sanitizeClone(entry, { value: maxDocPrId(body) + 1000 });
+      const heading = TRANSLATION_HEADING[targetLang];
+      forEachTextNode([entry[0]], (tn) => {
+        const t = String(tn['#text']);
+        const m = t.match(/^(\s*)[A-Z]{2}-(\s*)([\s\S]*)$/);
+        if (m) {
+          const rest = m[3].trim() && !/\.{4,}/.test(m[3]) ? (heading ?? m[3]) + ' ' : m[3];
+          tn['#text'] = `${m[1]}${targetLang}-${m[2]}${rest}`;
+          const done = String(tn['#text']).trim();
+          if (!/\.{4,}/.test(done)) fixed.set(done, done);
+        } else if (heading && hasLetters(t) && !/\.{4,}/.test(t)) {
+          fixed.set(t.trim(), heading);
+        }
+      });
+      body.splice(lastTocIdx + 1, 0, ...entry);
+      targets.push(...entry);
+    }
 
     const targetLabel = LANGUAGE_LABELS[targetLang]?.[0];
     if (targetLabel) {
@@ -275,15 +354,22 @@ export async function prepareDocx(
     }
   }
 
-  const uniqueTexts = Array.from(
-    new Set(
-      extractTextsFromXml(targets)
-        .map((t) => t.trim())
-        .filter((t) => /\p{L}/u.test(t) && !fixed.has(t))
-    )
-  );
+  const toc = new Map<string, TocPart[]>();
+  const wanted = new Set<string>();
+  for (const raw of extractTextsFromXml(targets)) {
+    const core = raw.trim();
+    if (!hasLetters(core) || fixed.has(core)) continue;
+    const parts = parseToc(core);
+    if (parts) {
+      toc.set(core, parts);
+      for (const p of parts) if (hasLetters(p.title)) wanted.add(p.title.trim());
+    } else {
+      wanted.add(core);
+    }
+  }
+  const uniqueTexts = Array.from(wanted);
 
-  return { zip, parsed, targets, uniqueTexts, fixed, mode, sections };
+  return { zip, parsed, targets, uniqueTexts, fixed, toc, mode, sections };
 }
 
 /**
@@ -298,7 +384,13 @@ export async function buildTranslatedDocx(
   forEachTextNode(doc.targets, (tn) => {
     const original = String(tn['#text']);
     const core = original.trim();
-    const translated = all.get(core);
+    let translated = all.get(core);
+    const parts = doc.toc.get(core);
+    if (!translated && parts) {
+      translated = parts
+        .map((p) => p.prefix + (all.get(p.title.trim())?.trim() ?? p.title) + p.suffix)
+        .join('');
+    }
     if (!core || !translated) return;
     const lead = original.match(/^\s*/)?.[0] ?? '';
     const trail = original.match(/\s*$/)?.[0] ?? '';

@@ -55,7 +55,7 @@ Règles OBLIGATOIRES :
   }
 
   if (glossaryTerms && glossaryTerms.length > 0) {
-    prompt += `\n\nGLOSSAIRE TECHNIQUE - Tu DOIS utiliser ces traductions exactes :\n`;
+    prompt += `\n\nGLOSSAIRE TECHNIQUE - Tu DOIS utiliser ces termes (en les accordant/déclinant selon la grammaire de la phrase, ex. cas polonais) :\n`;
     for (const term of glossaryTerms) {
       prompt += `- "${term.source_term}" → "${term.translated_term}"\n`;
     }
