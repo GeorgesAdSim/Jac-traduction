@@ -1,5 +1,6 @@
 import Anthropic from '@anthropic-ai/sdk';
 import type { GlossaryTerm } from './types/glossary';
+import { promptLanguage } from './languages';
 
 let anthropicClient: Anthropic | null = null;
 
@@ -38,7 +39,7 @@ function buildSystemPrompt(
   documentType?: string
 ): string {
   let prompt = `Tu es un traducteur technique spécialisé dans les machines de boulangerie industrielle (marque JAC).
-Tu traduis de ${sourceLang} vers ${targetLang}.
+Tu traduis du ${promptLanguage(sourceLang)} vers le ${promptLanguage(targetLang)}.
 
 Règles OBLIGATOIRES :
 1. Ne traduis PAS les noms de machines : DURO, PICO, FORM-IT, SOLEO, TOPAZE, SIMPLY, NEMO, PICOMATIC, etc.

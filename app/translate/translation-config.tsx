@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { ArrowRight, BookOpen } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { LANGUAGES, LANGUAGE_GROUPS, SOURCE_LANGUAGES } from '@/lib/languages';
 
 interface TranslationConfigProps {
   sourceLang: string;
@@ -12,17 +13,6 @@ interface TranslationConfigProps {
   onStart: (useGlossary: boolean) => void;
 }
 
-const LANGUAGES = [
-  { code: 'FR', label: 'Français' },
-  { code: 'EN', label: 'Anglais' },
-  { code: 'DE', label: 'Allemand' },
-  { code: 'NL', label: 'Néerlandais' },
-  { code: 'ES', label: 'Espagnol' },
-  { code: 'IT', label: 'Italien' },
-  { code: 'RU', label: 'Russe' },
-  { code: 'PL', label: 'Polonais' },
-  { code: 'AR', label: 'Arabe' },
-];
 
 export function TranslationConfig({
   sourceLang,
@@ -50,7 +40,7 @@ export function TranslationConfig({
               onChange={(e) => onSourceChange(e.target.value)}
               className="w-full rounded border border-border bg-white px-3 py-2.5 text-sm text-jac-dark outline-none focus:border-jac-red focus:ring-1 focus:ring-jac-red"
             >
-              {LANGUAGES.map((l) => (
+              {LANGUAGES.filter((l) => SOURCE_LANGUAGES.includes(l.code)).map((l) => (
                 <option key={l.code} value={l.code}>
                   {l.label} ({l.code})
                 </option>
@@ -71,10 +61,14 @@ export function TranslationConfig({
               onChange={(e) => onTargetChange(e.target.value)}
               className="w-full rounded border border-border bg-white px-3 py-2.5 text-sm text-jac-dark outline-none focus:border-jac-red focus:ring-1 focus:ring-jac-red"
             >
-              {LANGUAGES.map((l) => (
-                <option key={l.code} value={l.code}>
-                  {l.label} ({l.code})
-                </option>
+              {LANGUAGE_GROUPS.map((group) => (
+                <optgroup key={group} label={group}>
+                  {LANGUAGES.filter((l) => l.group === group && l.code !== sourceLang).map((l) => (
+                    <option key={l.code} value={l.code}>
+                      {l.label} ({l.code})
+                    </option>
+                  ))}
+                </optgroup>
               ))}
             </select>
           </div>

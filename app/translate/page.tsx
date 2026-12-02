@@ -16,7 +16,7 @@ export default function TranslatePage() {
   const [currentStep, setCurrentStep] = useState(1);
   const [file, setFile] = useState<File | null>(null);
   const [sourceLang, setSourceLang] = useState('FR');
-  const [targetLang, setTargetLang] = useState('EN');
+  const [targetLang, setTargetLang] = useState('PL');
   const [useGlossary, setUseGlossary] = useState(true);
   const [progress, setProgress] = useState(0);
   const [resultBlob, setResultBlob] = useState<Blob | null>(null);
@@ -89,7 +89,10 @@ export default function TranslatePage() {
             <TranslationConfig
               sourceLang={sourceLang}
               targetLang={targetLang}
-              onSourceChange={setSourceLang}
+              onSourceChange={(lang) => {
+                setSourceLang(lang);
+                if (lang === targetLang) setTargetLang(lang === 'FR' ? 'EN' : 'FR');
+              }}
               onTargetChange={setTargetLang}
               onStart={handleStartTranslation}
             />

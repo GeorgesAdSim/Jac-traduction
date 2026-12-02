@@ -1,5 +1,6 @@
 import JSZip from 'jszip';
 import { XMLParser, XMLBuilder } from 'fast-xml-parser';
+import { LANGUAGES } from './languages';
 
 // Lecture / réécriture des textes (w:t) d'un .docx.
 // Isomorphe : utilisable dans le navigateur comme côté serveur.
@@ -30,17 +31,13 @@ const builderOptions = {
 };
 
 // Nom de chaque langue tel qu'il apparaît dans les manuels JAC (repère de page).
-export const LANGUAGE_LABELS: Record<string, string[]> = {
-  EN: ['English'],
-  FR: ['Français', 'Francais'],
-  DE: ['Deutsch'],
-  NL: ['Nederlands'],
-  ES: ['Español', 'Espanol'],
-  IT: ['Italiano'],
-  RU: ['Русский'],
-  PL: ['Polski'],
-  AR: ['العربية', 'عربي'],
-};
+export const LANGUAGE_LABELS: Record<string, string[]> = Object.fromEntries(
+  LANGUAGES.map((l) => [l.code, [l.native]])
+);
+// Variantes rencontrées dans les manuels existants
+LANGUAGE_LABELS.FR.push('Francais');
+LANGUAGE_LABELS.ES.push('Espanol');
+LANGUAGE_LABELS.AR.push('عربي');
 
 function isChildKey(key: string): boolean {
   return !(key.startsWith('@_') || key === '#text' || key === ':@');
@@ -208,16 +205,9 @@ const PAGE_BREAK: XmlNode = {
 
 
 // Intitulé « Traduction de la notice originale » par langue cible (couverture).
-const TRANSLATION_HEADING: Record<string, string> = {
-  EN: 'Translation of original user instructions',
-  FR: 'Traduction de la notice d’utilisation originale',
-  DE: 'Übersetzung der Originalanleitung',
-  NL: 'Vertaling van de originele gebruikershandleiding',
-  ES: 'Traducción del manual de uso original',
-  IT: 'Traduzione delle istruzioni originali',
-  RU: 'Перевод оригинального руководства по эксплуатации',
-  PL: 'Tłumaczenie oryginalnej instrukcji obsługi',
-};
+const TRANSLATION_HEADING: Record<string, string> = Object.fromEntries(
+  LANGUAGES.map((l) => [l.code, l.heading])
+);
 
 // Lignes de sommaire : « 5.1 Titre ........ 9 5.2 Autre titre ..... 9 ».
 // Seuls les titres sont traduits ; numéros, pointillés et pages sont conservés.

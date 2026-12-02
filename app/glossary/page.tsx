@@ -1,5 +1,6 @@
 'use client';
 
+import { LANGUAGES as ALL_LANGUAGES } from '@/lib/languages';
 import { useState, useEffect, useCallback } from 'react';
 import { Search, Plus, Pencil, Trash2, Check, X, Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -18,7 +19,7 @@ interface GlossaryEntry {
   updated_at: string;
 }
 
-const LANGUAGES = ['Toutes', 'FR', 'EN', 'DE', 'NL', 'ES', 'IT'];
+const LANGUAGES = ['Toutes', ...ALL_LANGUAGES.map((l) => l.code)];
 
 interface TermFormData {
   source_term: string;
@@ -304,8 +305,8 @@ export default function GlossaryPage() {
                     onChange={(e) => setFormData((f) => ({ ...f, source_lang: e.target.value }))}
                     className="w-full rounded border border-border px-3 py-2 text-sm outline-none focus:border-jac-red"
                   >
-                    {['FR', 'EN', 'DE', 'NL', 'ES', 'IT', 'RU', 'PL', 'AR'].map((l) => (
-                      <option key={l} value={l}>{l}</option>
+                    {ALL_LANGUAGES.map((l) => (
+                      <option key={l.code} value={l.code}>{l.label} ({l.code})</option>
                     ))}
                   </select>
                 </div>
@@ -318,8 +319,8 @@ export default function GlossaryPage() {
                     onChange={(e) => setFormData((f) => ({ ...f, target_lang: e.target.value }))}
                     className="w-full rounded border border-border px-3 py-2 text-sm outline-none focus:border-jac-red"
                   >
-                    {['FR', 'EN', 'DE', 'NL', 'ES', 'IT', 'RU', 'PL', 'AR'].map((l) => (
-                      <option key={l} value={l}>{l}</option>
+                    {ALL_LANGUAGES.map((l) => (
+                      <option key={l.code} value={l.code}>{l.label} ({l.code})</option>
                     ))}
                   </select>
                 </div>
