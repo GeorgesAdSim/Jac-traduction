@@ -111,12 +111,12 @@ export async function translateText({
     })
   );
 
-  const content = response.content[0];
-  if (content.type === 'text') {
+  const content = response.content.find((b) => b.type === 'text') ?? response.content[0];
+  if (content?.type === 'text') {
     return content.text;
   }
 
-  throw new Error('Réponse inattendue de Claude');
+  throw new Error(`Réponse inattendue de Claude (blocs: ${response.content.map((b) => b.type).join(',') || 'aucun'}, stop: ${response.stop_reason})`);
 }
 
 export async function translateBatch({
@@ -159,9 +159,9 @@ ${numberedTexts}`;
     })
   );
 
-  const content = response.content[0];
-  if (content.type !== 'text') {
-    throw new Error('Réponse inattendue de Claude');
+  const content = response.content.find((b) => b.type === 'text') ?? response.content[0];
+  if (content?.type !== 'text') {
+    throw new Error(`Réponse inattendue de Claude (blocs: ${response.content.map((b) => b.type).join(',') || 'aucun'}, stop: ${response.stop_reason})`);
   }
 
   const jsonMatch = content.text.match(/\[[\s\S]*\]/);

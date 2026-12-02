@@ -109,9 +109,9 @@ MANDATORY RULES:
       })
     );
 
-    const content = response.content[0];
-    if (content.type !== 'text') {
-      throw new Error('Unexpected response from Claude');
+    const content = response.content.find((b) => b.type === 'text') ?? response.content[0];
+    if (content?.type !== 'text') {
+      throw new Error(`Unexpected response from Claude (blocs: ${response.content.map((b) => b.type).join(',') || 'aucun'}, stop: ${response.stop_reason})`);
     }
 
     // Parse numbered translations
